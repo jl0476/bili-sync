@@ -12,18 +12,38 @@ pub enum BiliError {
     },
     #[error("risk control triggered by server, full response: {0}")]
     RiskControlOccurred(String),
-    #[error("invalid HTTP response code {0}, reason: {1}")]
-    InvalidStatusCode(u16, &'static str),
+    #[error("invalid HTTP response code {code} {reason} (host: {host})")]
+    InvalidStatusCode {
+        code: u16,
+        reason: &'static str,
+        host: String,
+    },
     #[error("no video streams available (may indicate risk control)")]
     VideoStreamsEmpty,
 }
 
 impl BiliError {
+    /// 是否为需要中断整轮任务的「全局」风控信号。
+    ///
+    /// 仅以下三类成立，它们的共同点是：继续请求只会加重问题或注定失败，
+    /// 且与具体视频源无关（账号级/客户端级）：
+    /// - `412`：明确的请求频率过高
+    /// - `RiskControlOccurred`：服务端返回 `-352` 或要求 `v_voucher` 验证
+    /// - `VideoStreamsEmpty`：播放地址整体缺失，通常是接口被降级
+    ///
+    /// **`403` 刻意不在此列。** 实测中 403 有两类来源，都是局部问题：
+    /// 1. API 域（如 x/web-interface/card）：单个 UP 被封禁/空间受限/稿件权限不足
+    /// 2. 音视频流 CDN：单个视频的流地址被拒绝（`failed to download file from all N urls`）
+    ///
+    /// 用 host 区分这两者并不可靠（CDN 域名不限于 bilivideo，还有 szbdys.com 等），
+    /// 而它们都不代表账号被限频，因此统一按「跳过当前源/当前视频」处理，
+    /// 避免一个固定 403 的源反复终止整轮任务。
     pub fn is_risk_control_related(&self) -> bool {
-        matches!(
-            self,
-            BiliError::RiskControlOccurred(_) | BiliError::VideoStreamsEmpty | BiliError::InvalidStatusCode(_, _)
-        )
+        match self {
+            BiliError::RiskControlOccurred(_) | BiliError::VideoStreamsEmpty => true,
+            BiliError::InvalidStatusCode { code, .. } => *code == 412,
+            _ => false,
+        }
     }
 
     pub fn is_common_error(&self) -> bool {
@@ -161,5 +181,36 @@ mod tests {
         // 非 ErrorResponse 变体
         assert!(!BiliError::VideoStreamsEmpty.is_video_inaccessible());
         assert!(!BiliError::RiskControlOccurred("x".to_string()).is_video_inaccessible());
+    }
+
+    /// 风控判定：只有 412 / -352 / 流为空会中断整轮，403 一律按局部失败处理。
+    ///
+    /// 403 的实际来源已在线上日志中确认有两类，且都是局部问题：
+    /// - 单个 UP 的 API 请求（如 card 接口）
+    /// - 单个视频的音视频流 CDN（`failed to download file from all 1 urls`）
+    ///
+    /// 这两者都不代表账号被限频，若中断整轮会让其他视频源长期饥饿。
+    #[test]
+    fn test_is_risk_control_related() {
+        let make = |code: u16, host: &str| BiliError::InvalidStatusCode {
+            code,
+            reason: "test",
+            host: host.to_string(),
+        };
+        // 412 限频：中断整轮
+        assert!(make(412, "api.bilibili.com").is_risk_control_related());
+        assert!(make(412, "upos-sz-mirrorcos.bilivideo.com").is_risk_control_related());
+        // 403：无论 API 域还是 CDN 域，都不中断整轮
+        assert!(!make(403, "api.bilibili.com").is_risk_control_related());
+        assert!(!make(403, "upos-sz-mirrorcos.bilivideo.com").is_risk_control_related());
+        assert!(!make(403, "xy116x207x155x163xy240ey95dy1010y700yy8dxy.mcdn.bilivideo.cn").is_risk_control_related());
+        // 其它状态码不属于风控
+        assert!(!make(500, "api.bilibili.com").is_risk_control_related());
+        // 明确的风控响应与流为空仍中断整轮
+        assert!(BiliError::RiskControlOccurred("v_voucher".to_string()).is_risk_control_related());
+        assert!(BiliError::VideoStreamsEmpty.is_risk_control_related());
+        // 普通业务错误不中断整轮
+        assert!(!BiliError::VideoStreamsEmpty.is_video_inaccessible());
+        assert!(!BiliError::InvalidResponse("x".to_string()).is_risk_control_related());
     }
 }

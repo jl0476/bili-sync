@@ -49,17 +49,31 @@ pub async fn process_video_source(
     config: &Config,
 ) -> Result<()> {
     // 预创建视频源目录，提前检测目录是否可写
-    video_source.create_dir_all().await?;
+    video_source
+        .create_dir_all()
+        .await
+        .with_context(|| format!("[{}] 创建视频源目录失败", video_source.display_name()))?;
+    // display_name 在 refresh 消费 video_source 之后仍需使用，提前取出
+    let source_name = video_source.display_name().into_owned();
     // 从参数中获取视频列表的 Model 与视频流
     let (video_source, video_streams) = video_source
         .refresh(bili_client, &config.credential, connection)
-        .await?;
+        .await
+        // 此处 context 用于区分 403 等错误发生在"拉取 UP 信息 / 视频列表"阶段
+        // 还是后续的详情、下载阶段（各阶段报错信息此前都只有裸状态码，无法定位）
+        .with_context(|| format!("[{source_name}] 刷新视频源信息失败（含获取 UP 信息与视频列表）"))?;
     // 从视频流中获取新视频的简要信息，写入数据库
-    refresh_video_source(&video_source, video_streams, connection).await?;
+    refresh_video_source(&video_source, video_streams, connection)
+        .await
+        .with_context(|| format!("[{source_name}] 拉取视频列表失败"))?;
     // 单独请求视频详情接口，获取视频的详情信息与所有的分页，写入数据库
-    fetch_video_details(bili_client, &video_source, connection, config).await?;
+    fetch_video_details(bili_client, &video_source, connection, config)
+        .await
+        .with_context(|| format!("[{source_name}] 获取视频详情失败"))?;
     // 根据弹幕更新规则清空弹幕任务的标记位，允许后续任务覆盖
-    let danmaku_update_video_ids = prepare_danmaku_updates(&video_source, connection, config).await?;
+    let danmaku_update_video_ids = prepare_danmaku_updates(&video_source, connection, config)
+        .await
+        .with_context(|| format!("[{source_name}] 准备弹幕更新任务失败"))?;
     if ARGS.scan_only {
         warn!("已开启仅扫描模式，跳过视频下载..");
     } else {
@@ -72,7 +86,8 @@ pub async fn process_video_source(
             config,
             &danmaku_update_video_ids,
         )
-        .await?;
+        .await
+        .with_context(|| format!("[{source_name}] 下载视频失败"))?;
         if download_notify_info.should_notify() {
             notify(config, bili_client, download_notify_info);
         }

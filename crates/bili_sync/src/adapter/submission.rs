@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::pin::Pin;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use bili_sync_entity::rule::Rule;
 use bili_sync_entity::*;
 use futures::Stream;
@@ -12,10 +12,19 @@ use sea_orm::{DatabaseConnection, Unchanged};
 
 use crate::adapter::{_ActiveModel, VideoSource, VideoSourceEnum};
 use crate::bilibili::{BiliClient, Credential, Dynamic, Submission, VideoInfo};
+use bili_sync_entity::video_source_health::VideoSourceType;
 
 impl VideoSource for submission::Model {
     fn display_name(&self) -> std::borrow::Cow<'static, str> {
         format!("「{}」投稿", self.upper_name).into()
+    }
+
+    fn source_type(&self) -> VideoSourceType {
+        VideoSourceType::Submission
+    }
+
+    fn source_id(&self) -> i32 {
+        self.id
     }
 
     fn filter_expr(&self) -> SimpleExpr {
@@ -96,7 +105,12 @@ impl VideoSource for submission::Model {
         Pin<Box<dyn Stream<Item = Result<VideoInfo>> + Send + 'a>>,
     )> {
         let submission = Submission::new(bili_client, self.upper_id.to_string(), credential);
-        let upper = submission.get_info().await?;
+        // 该接口（x/web-interface/card）此前无任何 context，403 时日志只有裸状态码，
+        // 无法判断错误来自 UP 信息接口还是后续视频列表接口
+        let upper = submission
+            .get_info()
+            .await
+            .with_context(|| format!("获取 UP 主 {} 信息失败（x/web-interface/card）", self.upper_id))?;
         ensure!(
             upper.mid == submission.upper_id,
             "submission upper id mismatch: {} != {}",

@@ -84,10 +84,23 @@ impl ErrorForStatusExt for reqwest::Response {
         // 412 是由于请求频率过高导致的，确定是风控问题
         // 403 目前偶尔出现在下载视频音频流时，由于是偶尔出现且过一段时间消失，暂时也当成风控问题处理
         if status == StatusCode::PRECONDITION_FAILED || status == StatusCode::FORBIDDEN {
-            bail!(BiliError::InvalidStatusCode(
+            // 该错误原先只携带状态码，日志里无法判断 403 出自哪个接口（API 还是 CDN 流），
+            // 补充 host+path 用于定位是账号问题、空间限制还是 CDN 偶发
+            let url = self.url().to_owned();
+            let host = url.host_str().unwrap_or("<unknown>").to_owned();
+            warn!(
+                "请求返回风控相关状态码 {} {}，接口地址：{}://{}{}",
                 status.as_u16(),
-                status.canonical_reason().unwrap_or("Unknown")
-            ));
+                status.canonical_reason().unwrap_or("Unknown"),
+                url.scheme(),
+                host,
+                url.path()
+            );
+            bail!(BiliError::InvalidStatusCode {
+                code: status.as_u16(),
+                reason: status.canonical_reason().unwrap_or("Unknown"),
+                host,
+            });
         }
         Ok(self.error_for_status()?)
     }

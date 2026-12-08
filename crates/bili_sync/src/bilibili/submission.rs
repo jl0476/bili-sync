@@ -66,7 +66,13 @@ impl<'a> Submission<'a> {
             .wbi_sign(MIXIN_KEY.load().as_deref())?
             .send()
             .await?
-            .error_for_status_ext()?
+            .error_for_status_ext()
+            .with_context(|| {
+                format!(
+                    "获取 UP 主 {} 第 {} 页视频列表失败（x/space/wbi/arc/search）",
+                    self.upper_id, page
+                )
+            })?
             .json::<serde_json::Value>()
             .await?
             .validate()
