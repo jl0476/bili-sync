@@ -3,6 +3,7 @@ use std::pin::Pin;
 
 use anyhow::{Context, Result, ensure};
 use bili_sync_entity::rule::Rule;
+use bili_sync_entity::video_source_health::VideoSourceType;
 use bili_sync_entity::*;
 use futures::Stream;
 use sea_orm::ActiveValue::Set;
@@ -12,7 +13,6 @@ use sea_orm::{DatabaseConnection, Unchanged};
 
 use crate::adapter::{_ActiveModel, VideoSource, VideoSourceEnum};
 use crate::bilibili::{BiliClient, Credential, Dynamic, Submission, VideoInfo};
-use bili_sync_entity::video_source_health::VideoSourceType;
 
 impl VideoSource for submission::Model {
     fn display_name(&self) -> std::borrow::Cow<'static, str> {

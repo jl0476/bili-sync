@@ -4,6 +4,7 @@ use std::pin::Pin;
 
 use anyhow::{Result, ensure};
 use bili_sync_entity::rule::Rule;
+use bili_sync_entity::video_source_health::VideoSourceType;
 use bili_sync_entity::*;
 use chrono::Utc;
 use futures::Stream;
@@ -14,7 +15,6 @@ use sea_orm::{DatabaseConnection, Unchanged};
 
 use crate::adapter::{_ActiveModel, VideoSource, VideoSourceEnum};
 use crate::bilibili::{BiliClient, Collection, CollectionItem, CollectionType, Credential, VideoInfo};
-use bili_sync_entity::video_source_health::VideoSourceType;
 
 impl VideoSource for collection::Model {
     fn display_name(&self) -> Cow<'static, str> {
