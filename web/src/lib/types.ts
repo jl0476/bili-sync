@@ -285,6 +285,15 @@ export interface DanmakuOption {
 	time_offset: number;
 }
 
+export interface DanmakuUpdatePolicy {
+	enabled: boolean;
+	milestones: DanmakuUpdateMilestone[];
+}
+
+export type DanmakuUpdateMilestone =
+	| { type: 'once'; at_days: number }
+	| { type: 'periodic'; until_days: number; interval_hours: number };
+
 export interface SkipOption {
 	no_poster: boolean;
 	no_video_nfo: boolean;
@@ -325,7 +334,18 @@ export interface WebhookNotifier {
 	headers?: Record<string, string> | null;
 }
 
-export type Notifier = TelegramNotifier | WebhookNotifier;
+export interface SmtpNotifier {
+	type: 'smtp';
+	host: string;
+	port: number;
+	encryption: 'none' | 'tls' | 'starttls';
+	username: string;
+	password: string;
+	from: string;
+	to: string;
+}
+
+export type Notifier = TelegramNotifier | WebhookNotifier | SmtpNotifier;
 
 export type Trigger = number | string;
 
@@ -335,6 +355,7 @@ export interface Config {
 	credential: Credential;
 	filter_option: FilterOption;
 	danmaku_option: DanmakuOption;
+	danmaku_update_policy: DanmakuUpdatePolicy;
 	skip_option: SkipOption;
 	video_name: string;
 	page_name: string;
