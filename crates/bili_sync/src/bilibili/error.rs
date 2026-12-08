@@ -33,10 +33,13 @@ impl BiliError {
     ///
     /// **`403` 刻意不在此列。** 实测中 403 有两类来源，都是局部问题：
     /// 1. API 域（如 x/web-interface/card）：单个 UP 被封禁/空间受限/稿件权限不足
-    /// 2. 音视频流 CDN：单个视频的流地址被拒绝（`failed to download file from all N urls`）
+    /// 2. 音视频流 CDN：单个视频的某条流地址被拒绝，此时 `multi_fetch` 会继续尝试
+    ///    backup_url，全部失败才算该视频失败
     ///
-    /// 用 host 区分这两者并不可靠（CDN 域名不限于 bilivideo，还有 szbdys.com 等），
-    /// 而它们都不代表账号被限频，因此统一按「跳过当前源/当前视频」处理，
+    /// 用 host 区分这两者并不可靠，线上实测音视频流的 host 并不限于 `bilivideo.*`，
+    /// 还有 `zz*.yirujs.com`、`szbdys.com` 这类第三方 PCDN 域名，
+    /// 按 host 白名单判断会把真正的 CDN 403 误判成 API 域 403。
+    /// 这两类都不代表账号被限频，因此统一按「跳过当前源/当前视频」处理，
     /// 避免一个固定 403 的源反复终止整轮任务。
     pub fn is_risk_control_related(&self) -> bool {
         match self {
