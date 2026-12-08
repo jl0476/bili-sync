@@ -6,6 +6,7 @@ use axum::extract::{Extension, Path, Query};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use bili_sync_entity::rule::Rule;
+use bili_sync_entity::video_source_health::VideoSourceType;
 use bili_sync_entity::*;
 use bili_sync_migration::Expr;
 use futures::stream::FuturesUnordered;
@@ -29,6 +30,7 @@ use crate::api::wrapper::{ApiError, ApiResponse, ValidatedJson};
 use crate::bilibili::{BiliClient, Collection, CollectionItem, FavoriteList, Submission};
 use crate::config::{PathSafeTemplate, TEMPLATE, VersionedConfig};
 use crate::utils::rule::FieldEvaluatable;
+use crate::utils::source_health;
 
 pub(super) fn router() -> Router {
     Router::new()
@@ -44,6 +46,11 @@ pub(super) fn router() -> Router {
         )
         .route("/video-sources/{type}/{id}/evaluate", post(evaluate_video_source))
         .route("/video-sources/{type}/{id}/full-sync", post(full_sync_video_source))
+        // 清除该源的熔断状态，使其在下一轮重新参与处理
+        .route(
+            "/video-sources/{type}/{id}/clear-suspension",
+            post(clear_source_suspension),
+        )
         .route("/video-sources/favorites", post(insert_favorite))
         .route("/video-sources/collections", post(insert_collection))
         .route("/video-sources/submissions", post(insert_submission))
@@ -338,6 +345,22 @@ async fn update_submission_source(
 
     txn.commit().await?;
     Ok(ApiResponse::ok(UpdateVideoSourceResponse { rule_display }))
+}
+
+/// 清除某个视频源的熔断状态，使其在下一轮下载任务中重新参与处理
+pub async fn clear_source_suspension(
+    Path((source_type, id)): Path<(String, i32)>,
+    Extension(db): Extension<DatabaseConnection>,
+) -> Result<ApiResponse<bool>, ApiError> {
+    let source_type = match source_type.as_str() {
+        "collections" => VideoSourceType::Collection,
+        "favorites" => VideoSourceType::Favorite,
+        "submissions" => VideoSourceType::Submission,
+        "watch-later" => VideoSourceType::WatchLater,
+        _ => return Err(InnerApiError::BadRequest("Invalid video source type".to_string()).into()),
+    };
+    let affected = source_health::clear_suspension(&db, source_type, id).await?;
+    Ok(ApiResponse::ok(affected > 0))
 }
 
 pub async fn remove_video_source(

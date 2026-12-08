@@ -5,6 +5,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use bili_sync_entity::download_run::{self, RunTrigger};
 use bili_sync_entity::upper_auto_manage_run::RunStatus;
+use bili_sync_entity::video_source_health::VideoSourceType;
 use sea_orm::ActiveValue::Set;
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use serde::Serialize;
@@ -17,6 +18,7 @@ use crate::config::{ARGS, Config, TEMPLATE, Trigger, VersionedConfig};
 use crate::task::TaskTrigger;
 use crate::utils::model::get_enabled_video_sources;
 use crate::utils::notify::error_and_notify;
+use crate::utils::source_health;
 use crate::workflow::process_video_source;
 
 static INSTANCE: OnceCell<DownloadTaskManager> = OnceCell::const_new();
@@ -430,23 +432,81 @@ async fn download_video(
         bail!("没有可用的视频源");
     }
     for video_source in video_sources {
-        let display_name = video_source.display_name();
-        if let Err(e) = process_video_source(video_source, &bili_client, connection, &template, config).await {
-            error_and_notify(
-                config,
-                &bili_client,
-                format!("处理 {} 时遇到错误：{:#}，跳过该视频源", display_name, e),
-                &e,
-            );
-            if let Ok(e) = e.downcast::<BiliError>()
-                && e.is_risk_control_related()
-            {
-                warn!("检测到风控，终止此轮视频下载任务..");
-                break;
+        let display_name = video_source.display_name().into_owned();
+        // process_video_source 会消费 video_source，健康度标识需提前取出
+        let (source_type, source_id) = (video_source.source_type(), video_source.source_id());
+        // 已被熔断的源直接跳过，避免每轮重复失败
+        if source_health::is_suspended(connection, source_type, source_id)
+            .await
+            .unwrap_or(false)
+        {
+            warn!("视频源 {} 连续失败已被熔断，跳过（可在 Web UI 手动恢复）", display_name);
+            continue;
+        }
+        debug!("开始处理视频源 {}", display_name);
+        match process_video_source(video_source, &bili_client, connection, &template, config).await {
+            Ok(()) => {
+                debug!("视频源 {} 处理完成", display_name);
+                if let Err(e) = source_health::record_success(connection, source_type, source_id).await {
+                    warn!("重置视频源 {} 健康状态失败：{:#}", display_name, e);
+                }
+            }
+            Err(e) => {
+                // 全局风控（412 / -352 / 流为空）需要中断整轮：错误向上返回，
+                // 由外层统一记录与通知，避免重复通知。
+                // 此前 break 后仍 return Ok(())，导致该轮被记为 Succeeded，
+                // 任务记录中看不出"整轮因风控提前终止"。
+                //
+                // 注意 403 不在此列：它来自单个 UP 的接口或单个视频的 CDN 流，
+                // 属于局部失败，按源级失败累计与熔断处理，不中断整轮。
+                if find_bili_error(&e).is_some_and(BiliError::is_risk_control_related) {
+                    warn!("视频源 {} 触发风控，终止此轮视频下载任务..", display_name);
+                    // 全局风控是账号级问题，不应归因到单个源，避免误熔断
+                    return Err(e.context(format!(
+                        "处理 {} 时触发风控，本轮下载任务提前终止，其余视频源未处理",
+                        display_name
+                    )));
+                }
+                record_failure_and_maybe_suspend(connection, source_type, source_id, &display_name, &e).await;
+                error_and_notify(
+                    config,
+                    &bili_client,
+                    format!("处理 {} 时遇到错误：{:#}，跳过该视频源", display_name, e),
+                    &e,
+                );
             }
         }
     }
     Ok(())
+}
+
+/// 从错误链中找出底层的 [`BiliError`]。
+///
+/// 风控/403 的判定依赖错误类型而非文本，而错误在多处被 `.with_context()` 包装过，
+/// 因此必须遍历整条 chain 而不是只看最外层。
+fn find_bili_error(error: &anyhow::Error) -> Option<&BiliError> {
+    error.chain().find_map(|cause| cause.downcast_ref::<BiliError>())
+}
+
+/// 记录一次源级失败；达到阈值时额外提示该源已熔断
+async fn record_failure_and_maybe_suspend(
+    connection: &DatabaseConnection,
+    source_type: VideoSourceType,
+    source_id: i32,
+    display_name: &str,
+    error: &anyhow::Error,
+) {
+    if let Err(e) = source_health::record_failure(connection, source_type, source_id, &format!("{:#}", error)).await {
+        warn!("记录视频源 {} 失败次数失败：{:#}", display_name, e);
+        return;
+    }
+    if let Ok(true) = source_health::is_suspended(connection, source_type, source_id).await {
+        warn!(
+            "视频源 {} 连续失败已达 {} 次，已熔断跳过，可在 Web UI 手动恢复",
+            display_name,
+            source_health::SUSPEND_THRESHOLD
+        );
+    }
 }
 
 #[cfg(test)]
@@ -463,6 +523,40 @@ mod tests {
         let conn = sea_orm::Database::connect(&url).await.expect("connect");
         Migrator::up(&conn, None).await.expect("migrate");
         (dir, conn)
+    }
+
+    /// find_bili_error 必须能穿透多层 with_context 找到根因，
+    /// 否则风控判定会因错误被包装而失效（这正是排查中遇到的问题）。
+    #[test]
+    fn find_bili_error_pierces_context_layers() {
+        let cdn_403 = BiliError::InvalidStatusCode {
+            code: 403,
+            reason: "Forbidden",
+            host: "upos-sz-mirrorcos.bilivideo.com".to_string(),
+        };
+        // 模拟真实错误链：下载层 context → 页级 context → 源级 context
+        let wrapped = anyhow::Error::new(cdn_403)
+            .context("failed to download file from all 1 urls")
+            .context("获取视频详情失败")
+            .context("处理「橘朵球」投稿 时遇到错误");
+        let found = find_bili_error(&wrapped).expect("应能穿透 context 找到 BiliError");
+        // 线上确认：音视频流 CDN 的 403 是单视频局部失败，不应中断整轮
+        assert!(!found.is_risk_control_related(), "CDN 403 不应被判为全局风控");
+        // 412 才是需要中断整轮的限频信号
+        let limited = anyhow::Error::new(BiliError::InvalidStatusCode {
+            code: 412,
+            reason: "Precondition Failed",
+            host: "api.bilibili.com".to_string(),
+        })
+        .context("外层")
+        .context("再外层");
+        assert!(
+            find_bili_error(&limited).is_some_and(BiliError::is_risk_control_related),
+            "412 应能穿透 context 被识别为风控"
+        );
+        // 非 BiliError 错误链不应误判
+        let plain = anyhow::anyhow!("普通错误").context("外层");
+        assert!(find_bili_error(&plain).is_none());
     }
 
     /// 运行记录生命周期：创建（running、无结束时间）→ 结束（succeeded、有结束时间）

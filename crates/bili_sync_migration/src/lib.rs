@@ -19,6 +19,7 @@ mod m20260814_000001_refactor_upper_auto_manage_run_stats;
 mod m20260814_000002_create_download_run;
 mod m20260821_025000_mark_empty_tags_for_refetch;
 mod m20260823_000001_add_danmaku_last_synced_at;
+mod m20261208_000001_create_video_source_health;
 
 pub struct Migrator;
 
@@ -45,6 +46,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20260814_000002_create_download_run::Migration),
             Box::new(m20260821_025000_mark_empty_tags_for_refetch::Migration),
             Box::new(m20260823_000001_add_danmaku_last_synced_at::Migration),
+            Box::new(m20261208_000001_create_video_source_health::Migration),
         ]
     }
 }
@@ -70,6 +72,16 @@ mod tests {
             migrations
                 .iter()
                 .any(|migration| migration.name() == "m20260814_000001_refactor_upper_auto_manage_run_stats")
+        );
+    }
+
+    #[test]
+    fn registers_video_source_health_migration() {
+        let migrations = Migrator::migrations();
+        assert!(
+            migrations
+                .iter()
+                .any(|migration| migration.name() == "m20261208_000001_create_video_source_health")
         );
     }
 }

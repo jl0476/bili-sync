@@ -14,10 +14,19 @@ use sea_orm::{DatabaseConnection, Unchanged};
 
 use crate::adapter::{_ActiveModel, VideoSource, VideoSourceEnum};
 use crate::bilibili::{BiliClient, Collection, CollectionItem, CollectionType, Credential, VideoInfo};
+use bili_sync_entity::video_source_health::VideoSourceType;
 
 impl VideoSource for collection::Model {
     fn display_name(&self) -> Cow<'static, str> {
         format!("{}「{}」", CollectionType::from_expected(self.r#type), self.name).into()
+    }
+
+    fn source_type(&self) -> VideoSourceType {
+        VideoSourceType::Collection
+    }
+
+    fn source_id(&self) -> i32 {
+        self.id
     }
 
     fn filter_expr(&self) -> SimpleExpr {

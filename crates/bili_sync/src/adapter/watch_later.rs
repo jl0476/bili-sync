@@ -12,10 +12,19 @@ use sea_orm::{DatabaseConnection, Unchanged};
 
 use crate::adapter::{_ActiveModel, VideoSource, VideoSourceEnum};
 use crate::bilibili::{BiliClient, Credential, VideoInfo, WatchLater};
+use bili_sync_entity::video_source_health::VideoSourceType;
 
 impl VideoSource for watch_later::Model {
     fn display_name(&self) -> std::borrow::Cow<'static, str> {
         "稍后再看".into()
+    }
+
+    fn source_type(&self) -> VideoSourceType {
+        VideoSourceType::WatchLater
+    }
+
+    fn source_id(&self) -> i32 {
+        self.id
     }
 
     fn filter_expr(&self) -> SimpleExpr {

@@ -13,10 +13,19 @@ use sea_orm::{DatabaseConnection, Unchanged};
 
 use crate::adapter::{_ActiveModel, VideoSource, VideoSourceEnum};
 use crate::bilibili::{BiliClient, Credential, FavoriteList, VideoInfo};
+use bili_sync_entity::video_source_health::VideoSourceType;
 
 impl VideoSource for favorite::Model {
     fn display_name(&self) -> Cow<'static, str> {
         format!("收藏夹「{}」", self.name).into()
+    }
+
+    fn source_type(&self) -> VideoSourceType {
+        VideoSourceType::Favorite
+    }
+
+    fn source_id(&self) -> i32 {
+        self.id
     }
 
     fn filter_expr(&self) -> SimpleExpr {

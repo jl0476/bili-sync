@@ -8,6 +8,7 @@ pub mod nfo;
 pub mod notify;
 pub mod rule;
 pub mod signal;
+pub mod source_health;
 pub mod status;
 pub mod validation;
 use tracing_subscriber::fmt;

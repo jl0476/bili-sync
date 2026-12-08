@@ -21,6 +21,7 @@ use bili_sync_entity::collection::Model as Collection;
 use bili_sync_entity::favorite::Model as Favorite;
 use bili_sync_entity::rule::Rule;
 use bili_sync_entity::submission::Model as Submission;
+use bili_sync_entity::video_source_health::VideoSourceType;
 use bili_sync_entity::watch_later::Model as WatchLater;
 
 use crate::bilibili::{BiliClient, Credential, VideoInfo};
@@ -37,6 +38,12 @@ pub enum VideoSourceEnum {
 pub trait VideoSource {
     /// 获取视频源的名称
     fn display_name(&self) -> Cow<'static, str>;
+
+    /// 获取视频源的类型，用于在 video_source_health 中定位该源的连续失败记录
+    fn source_type(&self) -> VideoSourceType;
+
+    /// 获取视频源在自身表中的主键，与 [`Self::source_type`] 一起构成健康记录的唯一定位
+    fn source_id(&self) -> i32;
 
     /// 获取特定视频列表的筛选条件
     fn filter_expr(&self) -> SimpleExpr;
